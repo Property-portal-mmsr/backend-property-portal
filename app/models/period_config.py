@@ -135,6 +135,7 @@ class PeriodTargetConfiguration(Base):
     employee_id: Mapped[int] = mapped_column(Integer, ForeignKey("employees.id", ondelete="RESTRICT"), nullable=False, index=True)
     period_id: Mapped[int] = mapped_column(Integer, ForeignKey("period_configurations.id", ondelete="CASCADE"), nullable=False, index=True)
     assigned_target_amount: Mapped[Optional[float]] = mapped_column(Float, nullable=True, default=None)
+    configured_incentive_amount: Mapped[Optional[float]] = mapped_column(Float, nullable=True, default=None)
     target_type: Mapped[str] = mapped_column(String(30), nullable=False, default="INDIVIDUAL_RM")  # INDIVIDUAL_RM | CSM | ASM | TEAM_LEADER
     approval_status: Mapped[str] = mapped_column(String(30), nullable=False, default="APPROVED")
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)

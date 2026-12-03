@@ -1,9 +1,10 @@
 """
-One-Time Migration 05: December 2026 Team Restructuring (Effective Dec 1, 2026)
+One-Time Migration 05: December 2026 First Half & Second Half Restructuring (Effective Dec 1, 2026)
 
 - Syncs schema only via ensure_period_schema_synced()
-- Preserves existing 2026-12 configuration if already present in MySQL (never overwrites)
-- Supports --rollback to revert the 2026-12 restructuring safely
+- Preserves existing 2026-12-H1 / 2026-12-H2 configurations if already present in MySQL
+- Preserves all November and earlier historical records untouched
+- Supports --rollback to revert the 2026-12-H1 / 2026-12-H2 restructuring safely
 
 Usage:
     python scripts/migration/05_december_2026_restructuring.py
@@ -25,7 +26,10 @@ from app.models.period_config import (
     EmployeeEmploymentHistory,
     PeriodTeamAssignment,
     PeriodTargetConfiguration,
+    PeriodIncentiveConfiguration,
     PeriodTeamTargetConfiguration,
+    PeriodEmployeeExclusion,
+    ConfigurationAuditHistory,
 )
 from app.services.eligibility_service import EligibilityService
 from app.services.migration_seed_service import ensure_period_schema_synced, _find_emp_by_name
@@ -36,13 +40,18 @@ def migrate_december_2026():
     ensure_period_schema_synced()
     db = SessionLocal()
     try:
-        existing_dec = (
+        existing_h1 = (
             db.query(PeriodConfiguration)
-            .filter(PeriodConfiguration.period_code == "2026-12")
+            .filter(PeriodConfiguration.period_code == "2026-12-H1")
             .first()
         )
-        if existing_dec:
-            print("Period '2026-12' already exists in MySQL; preserving existing database records.")
+        existing_h2 = (
+            db.query(PeriodConfiguration)
+            .filter(PeriodConfiguration.period_code == "2026-12-H2")
+            .first()
+        )
+        if existing_h1 and existing_h2:
+            print("Periods '2026-12-H1' and '2026-12-H2' already exist in MySQL; preserving existing records.")
             return
 
         all_employees = db.query(Employee).all()
@@ -145,113 +154,197 @@ def migrate_december_2026():
                     )
                 )
 
-        dec_period = PeriodConfiguration(
-            period_code="2026-12",
-            period_name="December 2026",
-            start_date=date(2026, 12, 1),
-            end_date=date(2026, 12, 31),
-            month="2026-12",
-            year=2026,
-            period_type="FULL_MONTH",
-            configuration_status="ACTIVE",
-            approval_status="APPROVED",
-            version=1,
-            created_by="Migration 05",
+        # Remove any legacy full-month 2026-12 placeholder if present before splitting into H1/H2
+        legacy_full = (
+            db.query(PeriodConfiguration)
+            .filter(PeriodConfiguration.period_code == "2026-12")
+            .first()
         )
-        db.add(dec_period)
-        db.flush()
+        if legacy_full:
+            from app.models.period_config import PeriodEmployeeExclusion, PerformanceCalculationRecord
+            db.query(PeriodEmployeeExclusion).filter(PeriodEmployeeExclusion.period_id == legacy_full.id).delete(synchronize_session=False)
+            db.query(PerformanceCalculationRecord).filter(PerformanceCalculationRecord.period_id == legacy_full.id).delete(synchronize_session=False)
+            db.delete(legacy_full)
+            db.flush()
 
-        team_specs = [
-            (revival_team, madhava_emp, "Revival Team", ["Anshuman Jena", "Likitha"], {}),
-            (
-                team_arun,
-                arun_emp,
-                "Team Arun",
-                [
-                    "Dheeraj Yadav",
-                    "Kuncha Pavani",
-                    "Mounika Rudraraju",
-                    "kaveri Gogoi",
-                    "Chethan P",
-                    "Shaik Mahaboob Basha",
-                    "Satrawada Bhaskar Theja",
-                    "Chetanya Siri",
-                ],
-                {"Chethan P": "ASM"},
-            ),
-            (
-                team_goutham,
-                goutham_emp,
-                "Team Goutham",
-                [
-                    "Akhila G",
-                    "Bavitha",
-                    "Gyananjay",
-                    "Joys",
-                    "Kalyan Kumar Reddy",
-                    "Kooraparthi Harshitha",
-                ],
-                {"Kalyan Kumar Reddy": "ASM"},
-            ),
-            (
-                team_kesava,
-                kesava_emp,
-                "Team Keshav",
-                [
-                    "Ankit Prajapati",
-                    "Vinod",
-                    "Vinod Kumar",
-                    "Pritish Kumar Jena",
-                ],
-                {"Pritish Kumar Jena": "ASM"},
-            ),
-        ]
-
-        for t_obj, leader_obj, t_name, members, roles in team_specs:
-            if not t_obj or not leader_obj:
-                continue
-            db.add(
-                PeriodTeamTargetConfiguration(
-                    period_id=dec_period.id,
-                    team_id=t_obj.id,
-                    team_leader_id=leader_obj.id,
-                    team_name=t_name,
-                    aggregate_target=None,
-                    team_leader_incentive=None,
-                    eligibility_percentage=100.0,
-                )
+        if not existing_h1:
+            h1_period = PeriodConfiguration(
+                period_code="2026-12-H1",
+                period_name="December 2026 First Half",
+                start_date=date(2026, 12, 1),
+                end_date=date(2026, 12, 15),
+                month="2026-12",
+                year=2026,
+                period_type="FIRST_HALF",
+                configuration_status="ACTIVE",
+                approval_status="APPROVED",
+                version=1,
+                created_by="Migration 05",
             )
-            for m_name in members:
-                m_emp = _find_emp_by_name(all_employees, m_name)
-                if not m_emp:
+            db.add(h1_period)
+            db.flush()
+
+            # (team_obj, leader_emp, team_display_name, agg_target, csm_incentive, [(emp_name, target, incentive, role_type)])
+            h1_team_specs = [
+                (
+                    team_goutham,
+                    goutham_emp,
+                    "Team Gowtham",
+                    265000.0,
+                    16000.0,
+                    [
+                        ("Bavitha", 50000.0, 10000.0, "RM"),
+                        ("Gyananjay", 45000.0, 9000.0, "RM"),
+                        ("Joys", 50000.0, 10000.0, "RM"),
+                        ("Akhila G", 50000.0, 10000.0, "RM"),
+                        ("Kooraparthi Harshitha", 20000.0, 6000.0, "RM"),
+                        ("Kalyan Kumar Reddy", 50000.0, 12500.0, "ASM"),
+                    ],
+                ),
+                (
+                    team_arun,
+                    arun_emp,
+                    "Team Arun",
+                    240000.0,
+                    16000.0,
+                    [
+                        ("Mounika Rudraraju", 50000.0, 10000.0, "RM"),
+                        ("Kuncha Pavani", 50000.0, 10000.0, "RM"),
+                        ("Dheeraj Yadav", 50000.0, 10000.0, "RM"),
+                        ("Satrawada Bhaskar Theja", 15000.0, 3000.0, "RM"),
+                        ("Shaik Mahaboob Basha", 15000.0, 3000.0, "RM"),
+                        ("Chethan P", 60000.0, 14000.0, "ASM"),
+                    ],
+                ),
+                (
+                    team_kesava,
+                    kesava_emp,
+                    "Team Kesava",
+                    240000.0,
+                    16000.0,
+                    [
+                        ("Vinod", 70000.0, 14000.0, "RM"),
+                        ("Ankit Prajapati", 50000.0, 10000.0, "RM"),
+                        ("Vinod Kumar", 50000.0, 10000.0, "RM"),
+                        ("Pritish Kumar Jena", 70000.0, 14000.0, "ASM"),
+                    ],
+                ),
+                (
+                    revival_team,
+                    madhava_emp,
+                    "Revival Team",
+                    100000.0,
+                    16000.0,
+                    [
+                        ("Likitha", 70000.0, 14000.0, "RM"),
+                        ("Anshuman Jena", 30000.0, 5000.0, "RM"),
+                    ],
+                ),
+            ]
+
+            for t_obj, leader_obj, t_name, agg_tgt, csm_inc, members in h1_team_specs:
+                if not t_obj or not leader_obj:
                     continue
-                r_type = roles.get(m_emp.name, "RM")
-                desig = "ASM" if r_type == "ASM" else (m_emp.designation or "R.M")
                 db.add(
-                    PeriodTeamAssignment(
-                        period_id=dec_period.id,
-                        employee_id=m_emp.id,
+                    PeriodTeamTargetConfiguration(
+                        period_id=h1_period.id,
                         team_id=t_obj.id,
                         team_leader_id=leader_obj.id,
                         team_name=t_name,
-                        designation=desig,
-                        role_type=r_type,
-                        effective_start_date=date(2026, 12, 1),
-                        effective_end_date=date(2026, 12, 31),
+                        aggregate_target=agg_tgt,
+                        team_leader_incentive=csm_inc,
+                        eligibility_percentage=100.0,
                     )
                 )
-                db.add(
-                    PeriodTargetConfiguration(
-                        period_id=dec_period.id,
-                        employee_id=m_emp.id,
-                        assigned_target_amount=None,
-                        target_type="INDIVIDUAL_RM",
-                        approval_status="APPROVED",
+                for m_name, m_tgt, m_inc, r_type in members:
+                    m_emp = _find_emp_by_name(all_employees, m_name)
+                    if not m_emp:
+                        raise RuntimeError(f"Employee '{m_name}' not found for 2026-12-H1")
+                    desig = "ASM" if r_type == "ASM" else (m_emp.designation or "R.M")
+                    db.add(
+                        PeriodTeamAssignment(
+                            period_id=h1_period.id,
+                            employee_id=m_emp.id,
+                            team_id=t_obj.id,
+                            team_leader_id=leader_obj.id,
+                            team_name=t_name,
+                            designation=desig,
+                            role_type=r_type,
+                            effective_start_date=date(2026, 12, 1),
+                            effective_end_date=date(2026, 12, 15),
+                        )
                     )
+                    db.add(
+                        PeriodTargetConfiguration(
+                            period_id=h1_period.id,
+                            employee_id=m_emp.id,
+                            assigned_target_amount=m_tgt,
+                            configured_incentive_amount=m_inc,
+                            target_type="INDIVIDUAL_RM",
+                            approval_status="APPROVED",
+                        )
+                    )
+
+            # CSM Incentive rule (100% Team Target -> ₹16,000); RM incentives are configured per-employee on PeriodTargetConfiguration
+            db.add(
+                PeriodIncentiveConfiguration(
+                    period_id=h1_period.id,
+                    incentive_type="TEAM_LEADER",
+                    slab_label="100% Team Target -> ₹16,000",
+                    achievement_threshold=100.0,
+                    incentive_amount=16000.0,
+                    eligibility_conditions="TEAM_TARGET_PCT",
+                    calculation_method="FIXED_SLAB",
+                    priority=1,
+                    active_status=True,
                 )
+            )
+
+        if not existing_h2:
+            # Independent Second Half period ready for future admin configuration (zero assumed values)
+            h2_period = PeriodConfiguration(
+                period_code="2026-12-H2",
+                period_name="December 2026 Second Half",
+                start_date=date(2026, 12, 16),
+                end_date=date(2026, 12, 31),
+                month="2026-12",
+                year=2026,
+                period_type="SECOND_HALF",
+                configuration_status="ACTIVE",
+                approval_status="DRAFT",
+                version=1,
+                created_by="Migration 05",
+            )
+            db.add(h2_period)
+            db.flush()
+
+        # Exclude kaveri Gogoi from December 2026 H1 & H2 without deleting or deactivating her employee record
+        kaveri_emp = _find_emp_by_name(all_employees, "kaveri Gogoi")
+        if kaveri_emp:
+            for dec_p in (
+                db.query(PeriodConfiguration)
+                .filter(PeriodConfiguration.period_code.in_(["2026-12-H1", "2026-12-H2"]))
+                .all()
+            ):
+                exists_excl = (
+                    db.query(PeriodEmployeeExclusion)
+                    .filter(
+                        PeriodEmployeeExclusion.period_id == dec_p.id,
+                        PeriodEmployeeExclusion.employee_id == kaveri_emp.id,
+                    )
+                    .first()
+                )
+                if not exists_excl:
+                    db.add(
+                        PeriodEmployeeExclusion(
+                            period_id=dec_p.id,
+                            employee_id=kaveri_emp.id,
+                            reason="Excluded from December 2026 without deleting employee record",
+                        )
+                    )
 
         db.commit()
-        print("Migration 05 completed: December 2026 configuration inserted in MySQL.")
+        print("Migration 05 completed: December 2026 H1 & H2 configurations inserted in MySQL.")
     except Exception:
         db.rollback()
         raise
@@ -262,18 +355,19 @@ def migrate_december_2026():
 def rollback_december_2026():
     db = SessionLocal()
     try:
-        dec_period = (
-            db.query(PeriodConfiguration)
-            .filter(PeriodConfiguration.period_code == "2026-12")
-            .first()
-        )
-        if dec_period:
-            db.delete(dec_period)
+        for code in ("2026-12-H1", "2026-12-H2", "2026-12"):
+            p = (
+                db.query(PeriodConfiguration)
+                .filter(PeriodConfiguration.period_code == code)
+                .first()
+            )
+            if p:
+                db.delete(p)
         team_madhav = db.query(Team).filter(Team.name == "Team Madhav").first()
         if team_madhav and team_madhav.active_until == date(2026, 11, 30):
             team_madhav.active_until = None
         db.commit()
-        print("Rollback completed: 2026-12 period removed and Team Madhav restored.")
+        print("Rollback completed: December 2026 periods removed and Team Madhav restored.")
     except Exception:
         db.rollback()
         raise

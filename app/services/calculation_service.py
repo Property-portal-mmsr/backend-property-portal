@@ -63,17 +63,26 @@ def evaluate_rm_incentive_from_slabs(
     eligible_revenue: float,
     rm_slabs: List[PeriodIncentiveConfiguration],
     team_id: Optional[int] = None,
+    configured_incentive: Optional[float] = None,
 ) -> Tuple[Optional[float], Optional[str]]:
     """
-    Evaluates an individual RM/ASM's incentive and applicable slab label from database-configured slabs.
+    Evaluates an individual RM/ASM's incentive and applicable slab label from database-configured rules.
     Rules:
     - If assigned_target is None (unconfigured), do not calculate target-based incentives (return None, None).
-    - Do not stack multiple slabs unless explicitly configured.
-    - Do not apply an EXACT_TARGET_PCT slab to an employee with a different assigned target.
-    - Evaluates slabs in descending priority order.
+    - If configured_incentive is explicitly set on the employee's PeriodTargetConfiguration, use it directly
+      when eligible_revenue >= assigned_target.
+    - Otherwise fall back to PeriodIncentiveConfiguration slabs for the period/team.
     """
     if assigned_target is None:
         return None, None
+
+    if configured_incentive is not None:
+        if assigned_target <= 0:
+            return 0.0, None
+        label = f"₹{int(assigned_target):,} Target -> ₹{int(configured_incentive):,}"
+        if eligible_revenue + 1e-6 >= assigned_target:
+            return float(configured_incentive), label
+        return 0.0, label
 
     active_slabs = [
         s for s in rm_slabs
@@ -355,6 +364,7 @@ class CalculationService:
             exclusion_map = EligibilityService.build_period_exclusion_map(db)
         eff_start = max(period.start_date, custom_start) if custom_start else period.start_date
         eff_end = min(period.end_date, custom_end) if custom_end else period.end_date
+        is_csm_era = (period.month or "") >= "2026-12"
 
         # Load DB configurations for this period
         assignments = (
@@ -398,6 +408,11 @@ class CalculationService:
 
         target_map: Dict[int, Optional[float]] = {
             t.employee_id: (float(t.assigned_target_amount) if t.assigned_target_amount is not None else None)
+            for t in targets
+            if t.employee_id in eligible_emp_ids
+        }
+        configured_incentive_map: Dict[int, Optional[float]] = {
+            t.employee_id: (float(t.configured_incentive_amount) if getattr(t, "configured_incentive_amount", None) is not None else None)
             for t in targets
             if t.employee_id in eligible_emp_ids
         }
@@ -503,7 +518,6 @@ class CalculationService:
             )
             leader_incentive_map[leader_emp.id] = (tl_inc_amount, tl_slab_label, overall_team_rev, team_base_target)
 
-            is_csm_era = (period.month or "") >= "2026-12"
             asm_names = (
                 [
                     all_employees_map[a.employee_id].name
@@ -533,8 +547,11 @@ class CalculationService:
                 m_beds = emp_beds_all.get(m_emp.id, 0.0)
                 m_bookings = emp_bookings_all.get(m_emp.id, 0)
                 m_tgt = target_map.get(m_emp.id)
+                m_conf_inc = configured_incentive_map.get(m_emp.id)
                 m_ach = calculate_achievement_pct(m_rev, m_tgt)
-                m_inc, m_slab_lbl = evaluate_rm_incentive_from_slabs(m_tgt, m_rev, slabs, team_id=tt.team_id)
+                m_inc, m_slab_lbl = evaluate_rm_incentive_from_slabs(
+                    m_tgt, m_rev, slabs, team_id=tt.team_id, configured_incentive=m_conf_inc
+                )
                 member_minis.append(
                     TeamMemberMini(
                         name=m_emp.name,
@@ -656,7 +673,13 @@ class CalculationService:
                 inc_val = tl_inc
                 slab_lbl = tl_slab_lbl
             else:
-                inc_val, slab_lbl = evaluate_rm_incentive_from_slabs(tgt, rev, slabs, team_id=assigned_team_id)
+                inc_val, slab_lbl = evaluate_rm_incentive_from_slabs(
+                    tgt,
+                    rev,
+                    slabs,
+                    team_id=assigned_team_id,
+                    configured_incentive=configured_incentive_map.get(emp_id),
+                )
                 if inc_val is not None:
                     any_rm_incentive_configured = True
                     total_rm_incentives += inc_val

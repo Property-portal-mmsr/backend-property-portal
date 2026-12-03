@@ -1001,5 +1001,40 @@ def ensure_period_system_migrated_and_seeded(db: Session) -> dict:
                 reason="Exclude Midabalam Manasa from November 2026 Second Half",
             )
 
+    # Seed period-specific exclusion for Chetanya Siri in December 2026
+    # without deleting or modifying her employee master record.
+    dec_period = (
+        db.query(PeriodConfiguration)
+        .filter(PeriodConfiguration.period_code == "2026-12")
+        .first()
+    )
+    chetanya_emp = _find_emp_by_name(all_employees, "Chetanya Siri")
+    if dec_period and chetanya_emp:
+        existing_dec_excl = (
+            db.query(PeriodEmployeeExclusion)
+            .filter(
+                PeriodEmployeeExclusion.period_id == dec_period.id,
+                PeriodEmployeeExclusion.employee_id == chetanya_emp.id,
+            )
+            .first()
+        )
+        if not existing_dec_excl:
+            db.add(
+                PeriodEmployeeExclusion(
+                    period_id=dec_period.id,
+                    employee_id=chetanya_emp.id,
+                    reason="Excluded from December 2026 analytics without modifying employee record",
+                )
+            )
+            _log_config_audit(
+                db,
+                entity_type="PeriodEmployeeExclusion",
+                entity_id=f"{dec_period.id}:{chetanya_emp.id}",
+                previous_value=None,
+                new_value={"period_code": "2026-12", "employee_name": chetanya_emp.name},
+                changed_by="System Administrator",
+                reason="Exclude Chetanya Siri from December 2026",
+            )
+
     db.commit()
     return summary
