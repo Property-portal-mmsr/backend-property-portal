@@ -117,6 +117,8 @@ def is_eligible_dropdown_designation(designation: Optional[str]) -> bool:
     """
     Matches employee designations for the Performance Analytics filter dropdown:
     - Founder
+    - CSM / City Sales Manager
+    - ASM / Associate Sales Manager
     - Senior Relationship Manager
     - R.M / Relationship Manager
     - City Sales & Ops Manager
@@ -134,6 +136,10 @@ def is_eligible_dropdown_designation(designation: Optional[str]) -> bool:
 
     return norm in (
         "founder",
+        "csm",
+        "city sales manager",
+        "asm",
+        "associate sales manager",
         "senior relationship manager",
         "senior rm",
         "rm",
@@ -148,7 +154,7 @@ def _build_leaderboard_from_rows(rows: List[PerformanceTableItem]) -> List[Leade
     eligible_for_lb = [r for r in rows if r.revenue > 0]
     sorted_lb = sorted(
         eligible_for_lb,
-        key=lambda x: (x.achievement_pct, x.revenue),
+        key=lambda x: (x.achievement_pct if x.achievement_pct is not None else -1.0, x.revenue),
         reverse=True,
     )
     leaderboard: List[LeaderboardItem] = []
@@ -334,7 +340,11 @@ def build_dashboard(
             )
             .all()
         )
-        tgt_map = {t.employee_id: float(t.target) for t in mt_rows if t.employee_id in elig_ids}
+        tgt_map: Dict[int, Optional[float]] = {
+            t.employee_id: (float(t.target) if t.target is not None else None)
+            for t in mt_rows
+            if t.employee_id in elig_ids
+        }
 
         emp_rev: Dict[int, float] = defaultdict(float)
         emp_beds: Dict[int, float] = defaultdict(float)
@@ -352,7 +362,10 @@ def build_dashboard(
             emp_rev[emp.id] += rec.revenue
             emp_beds[emp.id] += rec.key_count
 
-        rel_ids = ({eid for eid, t in tgt_map.items() if t > 0} | {eid for eid, r in emp_rev.items() if r > 0}) & elig_ids
+        rel_ids = (
+            {eid for eid, t in tgt_map.items() if t is not None and t > 0}
+            | {eid for eid, r in emp_rev.items() if r > 0}
+        ) & elig_ids
         if employee_id:
             rel_ids = {eid for eid in rel_ids if eid == employee_id}
         if rm_name:
@@ -360,7 +373,8 @@ def build_dashboard(
 
         tot_rev = sum(emp_rev.get(eid, 0.0) for eid in rel_ids)
         tot_beds = sum(emp_beds.get(eid, 0.0) for eid in rel_ids)
-        tot_tgt = sum(tgt_map.get(eid, 0.0) for eid in rel_ids)
+        configured_tgts = [tgt_map[eid] for eid in rel_ids if tgt_map.get(eid) is not None]
+        tot_tgt: Optional[float] = sum(configured_tgts) if configured_tgts else None
 
         performance_rows: List[PerformanceTableItem] = []
         for eid in rel_ids:
@@ -368,17 +382,18 @@ def build_dashboard(
             if rev <= 0:
                 continue
             emp = all_employees_map[eid]
-            tgt = tgt_map.get(eid, 0.0)
+            tgt = tgt_map.get(eid)
             ach = calculate_achievement_pct(rev, tgt)
             performance_rows.append(
                 PerformanceTableItem(
                     rm_name=emp.name or "",
+                    designation=emp.designation,
                     beds_sold=emp_beds.get(eid, 0.0),
                     revenue=rev,
                     monthly_target=tgt,
                     achievement_pct=ach,
-                    remaining_target=max(0.0, tgt - rev),
-                    incentive=0.0,
+                    remaining_target=max(0.0, tgt - rev) if tgt is not None else None,
+                    incentive=None,
                     status=calculate_status(ach),
                     is_team_leader=bool(emp.is_team_leader),
                     team_leader_name=emp.reporting_manager,
@@ -392,9 +407,9 @@ def build_dashboard(
             overall_target=tot_tgt,
             achievement_pct=calculate_achievement_pct(tot_rev, tot_tgt),
             active_rms=len(rel_ids),
-            total_rm_incentives=0.0,
-            total_tl_incentives=0.0,
-            total_incentives=0.0,
+            total_rm_incentives=None,
+            total_tl_incentives=None,
+            total_incentives=None,
         )
 
     # 8. If "All Months" view (month is None and no date/period filter), aggregate revenue & beds across all eligible months

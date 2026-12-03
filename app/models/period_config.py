@@ -107,6 +107,8 @@ class PeriodTeamAssignment(Base):
     team_id: Mapped[int] = mapped_column(Integer, ForeignKey("teams.id", ondelete="RESTRICT"), nullable=False, index=True)
     team_leader_id: Mapped[int] = mapped_column(Integer, ForeignKey("employees.id", ondelete="RESTRICT"), nullable=False, index=True)
     team_name: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
+    designation: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
+    role_type: Mapped[Optional[str]] = mapped_column(String(30), nullable=True, default="RM")
     period_id: Mapped[int] = mapped_column(Integer, ForeignKey("period_configurations.id", ondelete="CASCADE"), nullable=False, index=True)
     effective_start_date: Mapped[date] = mapped_column(Date, nullable=False, index=True)
     effective_end_date: Mapped[date] = mapped_column(Date, nullable=False, index=True)
@@ -132,8 +134,8 @@ class PeriodTargetConfiguration(Base):
     id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
     employee_id: Mapped[int] = mapped_column(Integer, ForeignKey("employees.id", ondelete="RESTRICT"), nullable=False, index=True)
     period_id: Mapped[int] = mapped_column(Integer, ForeignKey("period_configurations.id", ondelete="CASCADE"), nullable=False, index=True)
-    assigned_target_amount: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
-    target_type: Mapped[str] = mapped_column(String(30), nullable=False, default="INDIVIDUAL_RM")  # INDIVIDUAL_RM | TEAM_LEADER
+    assigned_target_amount: Mapped[Optional[float]] = mapped_column(Float, nullable=True, default=None)
+    target_type: Mapped[str] = mapped_column(String(30), nullable=False, default="INDIVIDUAL_RM")  # INDIVIDUAL_RM | CSM | ASM | TEAM_LEADER
     approval_status: Mapped[str] = mapped_column(String(30), nullable=False, default="APPROVED")
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
     modified_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False)
@@ -155,7 +157,8 @@ class PeriodIncentiveConfiguration(Base):
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
     period_id: Mapped[int] = mapped_column(Integer, ForeignKey("period_configurations.id", ondelete="CASCADE"), nullable=False, index=True)
-    incentive_type: Mapped[str] = mapped_column(String(30), nullable=False, index=True)  # RM | TEAM_LEADER
+    team_id: Mapped[Optional[int]] = mapped_column(Integer, ForeignKey("teams.id", ondelete="SET NULL"), nullable=True, index=True)
+    incentive_type: Mapped[str] = mapped_column(String(30), nullable=False, index=True)  # RM | CSM | ASM | TEAM_LEADER
     slab_label: Mapped[Optional[str]] = mapped_column(String(120), nullable=True)
     assigned_target_amount: Mapped[Optional[float]] = mapped_column(Float, nullable=True)  # Exact assigned target required for this slab (e.g. 35000, 55000, 90000)
     min_assigned_target: Mapped[Optional[float]] = mapped_column(Float, nullable=True)  # Optional min target range (e.g. 120000, 55000 for Oct)
@@ -182,10 +185,12 @@ class PeriodTeamTargetConfiguration(Base):
     team_id: Mapped[int] = mapped_column(Integer, ForeignKey("teams.id", ondelete="RESTRICT"), nullable=False, index=True)
     team_leader_id: Mapped[int] = mapped_column(Integer, ForeignKey("employees.id", ondelete="RESTRICT"), nullable=False, index=True)
     team_name: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
+    designation: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
+    role_type: Mapped[Optional[str]] = mapped_column(String(30), nullable=True, default="RM")
     period_id: Mapped[int] = mapped_column(Integer, ForeignKey("period_configurations.id", ondelete="CASCADE"), nullable=False, index=True)
-    aggregate_target: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
-    team_leader_incentive: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
-    eligibility_percentage: Mapped[float] = mapped_column(Float, nullable=False, default=100.0)
+    aggregate_target: Mapped[Optional[float]] = mapped_column(Float, nullable=True, default=None)
+    team_leader_incentive: Mapped[Optional[float]] = mapped_column(Float, nullable=True, default=None)
+    eligibility_percentage: Mapped[Optional[float]] = mapped_column(Float, nullable=True, default=100.0)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
 
     period: Mapped["PeriodConfiguration"] = relationship("PeriodConfiguration", back_populates="team_target_configurations")
@@ -209,10 +214,10 @@ class PerformanceCalculationRecord(Base):
     period_id: Mapped[int] = mapped_column(Integer, ForeignKey("period_configurations.id", ondelete="CASCADE"), nullable=False, index=True)
     role_type: Mapped[str] = mapped_column(String(30), nullable=False, default="RM")  # RM | TEAM_LEADER
     eligible_revenue: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
-    assigned_target: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
-    achievement_percentage: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
+    assigned_target: Mapped[Optional[float]] = mapped_column(Float, nullable=True, default=None)
+    achievement_percentage: Mapped[Optional[float]] = mapped_column(Float, nullable=True, default=None)
     applicable_incentive_slab: Mapped[Optional[str]] = mapped_column(String(120), nullable=True)
-    calculated_incentive: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
+    calculated_incentive: Mapped[Optional[float]] = mapped_column(Float, nullable=True, default=None)
     calculation_timestamp: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
     configuration_version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
 
