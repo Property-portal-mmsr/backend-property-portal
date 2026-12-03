@@ -17,13 +17,16 @@ class IncentiveSlab(BaseModel):
 
 class TeamMemberMini(BaseModel):
     name: str
+    designation: Optional[str] = None
+    role_type: Optional[str] = None
     beds: float
+    bookings_count: int = 0
     revenue: float
-    target: float
-    pending_revenue: float = 0.0
-    achievement_pct: float = 0.0
+    target: Optional[float] = None
+    pending_revenue: Optional[float] = None
+    achievement_pct: Optional[float] = None
     incentive_slab: Optional[str] = None
-    incentive: float = 0.0
+    incentive: Optional[float] = None
     status: str
 
 
@@ -31,22 +34,25 @@ class TeamLeaderIncentiveTrackerItem(BaseModel):
     team_id: int
     team_name: str
     team_leader_name: str
+    csm_name: Optional[str] = None
+    asm_names: List[str] = []
     team_size: int
     team_beds: float
+    team_bookings: int = 0
     team_revenue: float
-    team_target: float
-    pending_revenue: float = 0.0
-    achievement_pct: float
+    team_target: Optional[float] = None
+    pending_revenue: Optional[float] = None
+    achievement_pct: Optional[float] = None
     eligibility_status: str = "Not Eligible"
     slabs: List[IncentiveSlab]
-    current_slab: Optional[float]
-    next_slab_target: Optional[float]
-    revenue_remaining: Optional[float]
-    potential_incentive: Optional[float]
-    incentive: Optional[float]
+    current_slab: Optional[float] = None
+    next_slab_target: Optional[float] = None
+    revenue_remaining: Optional[float] = None
+    potential_incentive: Optional[float] = None
+    incentive: Optional[float] = None
     team_members: List[TeamMemberMini] = []
     beds_sold: float
-    progress_percentage: float
+    progress_percentage: float = 0.0
     team_leader_revenue: float = 0.0
     team_member_revenue: float = 0.0
     team_leader_beds: float = 0.0
@@ -67,12 +73,13 @@ class TeamPerformanceChartItem(BaseModel):
 class KPIResponse(BaseModel):
     total_revenue: float
     beds_sold: float
-    overall_target: float
-    achievement_pct: float
+    total_bookings: int = 0
+    overall_target: Optional[float] = None
+    achievement_pct: Optional[float] = None
     active_rms: int
-    total_rm_incentives: float = 0.0
-    total_tl_incentives: float = 0.0
-    total_incentives: float = 0.0
+    total_rm_incentives: Optional[float] = 0.0
+    total_tl_incentives: Optional[float] = 0.0
+    total_incentives: Optional[float] = 0.0
 
 
 class MonthlyRevenueItem(BaseModel):
@@ -109,8 +116,8 @@ class MonthComparisonItem(BaseModel):
     month: str          # e.g. "2026-04"
     revenue: float
     beds_sold: float
-    achievement_pct: float
-    incentive: float
+    achievement_pct: Optional[float] = None
+    incentive: Optional[float] = None
 
 
 class PrevCurrentMonthResponse(BaseModel):
@@ -122,26 +129,29 @@ class LeaderboardItem(BaseModel):
     rm_name: str
     revenue: float
     beds_sold: float
-    target: float
-    achievement_pct: float
-    remaining_target: float
-    incentive: float
+    target: Optional[float] = None
+    achievement_pct: Optional[float] = None
+    remaining_target: Optional[float] = None
+    incentive: Optional[float] = None
     is_team_leader: bool = False
 
 
 class PerformanceTableItem(BaseModel):
     rm_name: str
+    designation: Optional[str] = None
+    role_type: Optional[str] = None
     beds_sold: float
+    bookings_count: int = 0
     revenue: float
-    monthly_target: float
-    achievement_pct: float
-    remaining_target: float
-    incentive: float
+    monthly_target: Optional[float] = None
+    achievement_pct: Optional[float] = None
+    remaining_target: Optional[float] = None
+    incentive: Optional[float] = None
     incentive_slab: Optional[str] = None
-    status: str         # "Target Achieved" | "In Progress" | "Needs Improvement"
+    status: str         # "Target Achieved" | "In Progress" | "Needs Improvement" | "Not Set"
     is_team_leader: bool = False
     next_slab: Optional[float] = None
-    team_name: Optional[str] = None   # e.g. "Team Arun", "Team Goutham"
+    team_name: Optional[str] = None   # e.g. "Team Arun", "Team Goutham", "Revival Team"
     team_leader_name: Optional[str] = None
     is_top_rm: bool = False
     top_rm_status: Optional[str] = None

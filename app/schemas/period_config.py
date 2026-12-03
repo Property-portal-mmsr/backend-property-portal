@@ -35,6 +35,8 @@ class TeamAssignmentInput(BaseModel):
     team_id: int
     team_leader_id: int
     team_name: Optional[str] = None
+    designation: Optional[str] = None
+    role_type: Optional[str] = "RM"
     effective_start_date: Optional[date] = None
     effective_end_date: Optional[date] = None
 
@@ -49,13 +51,15 @@ class TeamAssignmentResponse(BaseModel):
     team_name: str
     team_leader_id: int
     team_leader_name: str
+    designation: Optional[str] = None
+    role_type: Optional[str] = None
     effective_start_date: date
     effective_end_date: date
 
 
 class TargetAllocationInput(BaseModel):
     employee_id: int
-    assigned_target_amount: float
+    assigned_target_amount: Optional[float] = None
     target_type: str = "INDIVIDUAL_RM"
     approval_status: str = "APPROVED"
 
@@ -68,7 +72,7 @@ class TargetAllocationResponse(BaseModel):
     employee_status: str
     team_name: Optional[str] = None
     team_leader_name: Optional[str] = None
-    assigned_target_amount: float
+    assigned_target_amount: Optional[float] = None
     target_type: str
     approval_status: str
 
@@ -108,8 +112,8 @@ class TeamTargetConfigInput(BaseModel):
     team_leader_id: int
     team_name: Optional[str] = None
     aggregate_target: Optional[float] = None
-    team_leader_incentive: float = 20000.0
-    eligibility_percentage: float = 100.0
+    team_leader_incentive: Optional[float] = None
+    eligibility_percentage: Optional[float] = 100.0
 
 
 class TeamTargetConfigResponse(BaseModel):
@@ -120,10 +124,10 @@ class TeamTargetConfigResponse(BaseModel):
     team_leader_id: int
     team_leader_name: str
     member_count: int = 0
-    aggregate_target: float
-    computed_member_target_sum: float = 0.0
-    team_leader_incentive: float
-    eligibility_percentage: float
+    aggregate_target: Optional[float] = None
+    computed_member_target_sum: Optional[float] = None
+    team_leader_incentive: Optional[float] = None
+    eligibility_percentage: Optional[float] = 100.0
 
 
 class PeriodConfigurationCreateRequest(BaseModel):
@@ -165,7 +169,7 @@ class PeriodSummaryBrief(BaseModel):
     approval_status: str
     version: int
     active_employee_count: int = 0
-    total_target: float = 0.0
+    total_target: Optional[float] = 0.0
     team_count: int = 0
 
 
@@ -188,8 +192,8 @@ class PeriodConfigurationDetailResponse(BaseModel):
     target_allocations: List[TargetAllocationResponse] = []
     incentive_slabs: List[IncentiveSlabResponse] = []
     team_target_configs: List[TeamTargetConfigResponse] = []
-    total_individual_target: float = 0.0
-    total_team_aggregate_target: float = 0.0
+    total_individual_target: Optional[float] = 0.0
+    total_team_aggregate_target: Optional[float] = 0.0
     targets_valid: bool = True
     active_assigned_employees_count: int = 0
 

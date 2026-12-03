@@ -42,13 +42,15 @@ from app.services.eligibility_service import EligibilityService
 from app.services.google_sheet_service import SheetRecord
 
 
-def calculate_achievement_pct(revenue: float, target: float) -> float:
-    if target <= 0:
-        return 0.0
+def calculate_achievement_pct(revenue: float, target: Optional[float]) -> Optional[float]:
+    if target is None or target <= 0:
+        return None
     return round((revenue / target) * 100.0, 2)
 
 
-def calculate_status(achievement_pct: float) -> str:
+def calculate_status(achievement_pct: Optional[float]) -> str:
+    if achievement_pct is None:
+        return "Not Set"
     if achievement_pct >= 100.0:
         return "Target Achieved"
     elif achievement_pct >= 50.0:
@@ -57,22 +59,35 @@ def calculate_status(achievement_pct: float) -> str:
 
 
 def evaluate_rm_incentive_from_slabs(
-    assigned_target: float,
+    assigned_target: Optional[float],
     eligible_revenue: float,
     rm_slabs: List[PeriodIncentiveConfiguration],
-) -> Tuple[float, Optional[str]]:
+    team_id: Optional[int] = None,
+) -> Tuple[Optional[float], Optional[str]]:
     """
-    Evaluates an individual RM's incentive and applicable slab label from database-configured slabs.
+    Evaluates an individual RM/ASM's incentive and applicable slab label from database-configured slabs.
     Rules:
+    - If assigned_target is None (unconfigured), do not calculate target-based incentives (return None, None).
     - Do not stack multiple slabs unless explicitly configured.
     - Do not apply an EXACT_TARGET_PCT slab to an employee with a different assigned target.
     - Evaluates slabs in descending priority order.
     """
-    if assigned_target <= 0 and not any(s.eligibility_conditions == "ABSOLUTE_REVENUE" for s in rm_slabs):
+    if assigned_target is None:
+        return None, None
+
+    active_slabs = [
+        s for s in rm_slabs
+        if s.active_status
+        and (s.incentive_type or "").upper() in ("RM", "ASM")
+        and (s.team_id is None or (team_id is not None and s.team_id == team_id))
+    ]
+    if not active_slabs:
+        return None, None
+
+    if assigned_target <= 0 and not any(s.eligibility_conditions == "ABSOLUTE_REVENUE" for s in active_slabs):
         return 0.0, None
 
     ach_pct = (eligible_revenue / assigned_target * 100.0) if assigned_target > 0 else 0.0
-    active_slabs = [s for s in rm_slabs if s.active_status and (s.incentive_type or "").upper() == "RM"]
     active_slabs.sort(key=lambda s: (s.priority, s.incentive_amount), reverse=True)
 
     matched_target_slab_label: Optional[str] = None
@@ -117,25 +132,35 @@ def evaluate_rm_incentive_from_slabs(
 
 
 def evaluate_tl_incentive_from_slabs(
-    team_target: float,
+    team_target: Optional[float],
     team_revenue: float,
     team_cfg: Optional[PeriodTeamTargetConfiguration],
     tl_slabs: List[PeriodIncentiveConfiguration],
-) -> Tuple[float, str, List[IncentiveSlab], Optional[float], Optional[float], Optional[float], Optional[float], float]:
+) -> Tuple[Optional[float], str, List[IncentiveSlab], Optional[float], Optional[float], Optional[float], Optional[float], float]:
     """
-    Evaluates Team Leader incentive, eligibility status, and slab progression from database configuration.
+    Evaluates CSM / Team Leader incentive, eligibility status, and slab progression from database configuration.
     Returns:
       (incentive_amount, eligibility_status, slabs, current_slab, next_slab_target,
        revenue_remaining, potential_incentive, progress_percentage)
     """
+    if team_target is None or team_target <= 0:
+        return (None, "Not Configured", [], None, None, None, None, 0.0)
+
     ach_pct = (team_revenue / team_target * 100.0) if team_target > 0 else 0.0
-    active_tl_slabs = [s for s in tl_slabs if s.active_status and (s.incentive_type or "").upper() == "TEAM_LEADER"]
+    active_tl_slabs = [
+        s for s in tl_slabs
+        if s.active_status
+        and (s.incentive_type or "").upper() in ("TEAM_LEADER", "CSM")
+        and (s.team_id is None or (team_cfg is not None and s.team_id == team_cfg.team_id))
+    ]
     active_tl_slabs.sort(key=lambda s: s.priority, reverse=False)
 
     # Case 1: Single slab or team_cfg-driven 100% threshold (e.g. Nov First Half ₹12,500, Nov Second Half ₹20,000)
     if len(active_tl_slabs) <= 1 and team_cfg is not None:
-        elig_pct = team_cfg.eligibility_percentage if team_cfg.eligibility_percentage > 0 else 100.0
-        inc_amt = team_cfg.team_leader_incentive
+        if team_cfg.team_leader_incentive is None and not active_tl_slabs:
+            return (None, "Not Configured", [], None, None, None, None, 0.0)
+        elig_pct = (team_cfg.eligibility_percentage if team_cfg.eligibility_percentage and team_cfg.eligibility_percentage > 0 else 100.0)
+        inc_amt = team_cfg.team_leader_incentive or 0.0
         if active_tl_slabs:
             elig_pct = active_tl_slabs[0].achievement_threshold or elig_pct
             inc_amt = active_tl_slabs[0].incentive_amount or inc_amt
@@ -371,8 +396,8 @@ class CalculationService:
             )
         }
 
-        target_map: Dict[int, float] = {
-            t.employee_id: float(t.assigned_target_amount)
+        target_map: Dict[int, Optional[float]] = {
+            t.employee_id: (float(t.assigned_target_amount) if t.assigned_target_amount is not None else None)
             for t in targets
             if t.employee_id in eligible_emp_ids
         }
@@ -402,16 +427,18 @@ class CalculationService:
                 continue
             period_records.append((rec, emp))
 
-        # Aggregate revenue & beds per employee across the period (unfiltered by employee_id/rm_name first so team totals are accurate)
+        # Aggregate revenue, beds & bookings per employee across the period (unfiltered by employee_id/rm_name first so team totals are accurate)
         emp_rev_all: Dict[int, float] = defaultdict(float)
         emp_beds_all: Dict[int, float] = defaultdict(float)
+        emp_bookings_all: Dict[int, int] = defaultdict(int)
         for rec, emp in period_records:
             emp_rev_all[emp.id] += rec.revenue
             emp_beds_all[emp.id] += rec.key_count
+            emp_bookings_all[emp.id] += 1
 
-        # 1. Compute Team Leader Tracker / Team Performance Table
+        # 1. Compute CSM / Team Leader Tracker / Team Performance Table
         team_trackers: List[TeamLeaderIncentiveTrackerItem] = []
-        leader_incentive_map: Dict[int, Tuple[float, Optional[str], float, float]] = {}
+        leader_incentive_map: Dict[int, Tuple[Optional[float], Optional[str], float, Optional[float]]] = {}
 
         for tt in team_target_cfgs:
             if tt.team_leader_id not in eligible_emp_ids:
@@ -427,27 +454,38 @@ class CalculationService:
             member_ids = [a.employee_id for a in team_assigns]
             member_emps = [all_employees_map[m_id] for m_id in member_ids if m_id in all_employees_map]
 
-            # Sum member targets (and ensure aggregate target reflects active eligible members)
-            computed_member_target_sum = sum(target_map.get(m.id, 0.0) for m in member_emps)
-            team_base_target = computed_member_target_sum if computed_member_target_sum > 0 else float(tt.aggregate_target)
+            # Sum configured member targets (preserve None if no member has a configured target and tt.aggregate_target is None)
+            configured_member_targets = [target_map[m.id] for m in member_emps if target_map.get(m.id) is not None]
+            if configured_member_targets:
+                team_base_target: Optional[float] = sum(configured_member_targets)
+            elif tt.aggregate_target is not None:
+                team_base_target = float(tt.aggregate_target)
+            else:
+                team_base_target = None
 
             team_member_rev = sum(emp_rev_all.get(m.id, 0.0) for m in member_emps)
             team_member_beds = sum(emp_beds_all.get(m.id, 0.0) for m in member_emps)
+            team_member_bookings = sum(emp_bookings_all.get(m.id, 0) for m in member_emps)
 
             leader_in_members = leader_emp.id in member_ids
             leader_rev = emp_rev_all.get(leader_emp.id, 0.0)
             leader_beds = emp_beds_all.get(leader_emp.id, 0.0)
+            leader_bookings = emp_bookings_all.get(leader_emp.id, 0)
 
             if not leader_in_members:
-                team_base_target += target_map.get(leader_emp.id, 0.0)
+                leader_tgt = target_map.get(leader_emp.id)
+                if leader_tgt is not None:
+                    team_base_target = (team_base_target or 0.0) + leader_tgt
                 overall_team_rev = team_member_rev + leader_rev
                 overall_team_beds = team_member_beds + leader_beds
+                overall_team_bookings = team_member_bookings + leader_bookings
             else:
                 overall_team_rev = team_member_rev
                 overall_team_beds = team_member_beds
+                overall_team_bookings = team_member_bookings
 
             team_ach_pct = calculate_achievement_pct(overall_team_rev, team_base_target)
-            team_pending_rev = max(0.0, team_base_target - overall_team_rev)
+            team_pending_rev = max(0.0, team_base_target - overall_team_rev) if team_base_target is not None else None
 
             (
                 tl_inc_amount,
@@ -461,25 +499,52 @@ class CalculationService:
             ) = evaluate_tl_incentive_from_slabs(team_base_target, overall_team_rev, tt, slabs)
 
             tl_slab_label = tl_slab_items[0].label if len(tl_slab_items) == 1 else (
-                f"₹{int(current_slab):,} Slab" if current_slab else (f"Target ₹{int(team_base_target):,}" if team_base_target > 0 else None)
+                f"₹{int(current_slab):,} Slab" if current_slab else (f"Target ₹{int(team_base_target):,}" if team_base_target else None)
             )
             leader_incentive_map[leader_emp.id] = (tl_inc_amount, tl_slab_label, overall_team_rev, team_base_target)
+
+            is_csm_era = (period.month or "") >= "2026-12"
+            asm_names = (
+                [
+                    all_employees_map[a.employee_id].name
+                    for a in team_assigns
+                    if a.employee_id in all_employees_map
+                    and ((a.role_type or "").upper() == "ASM")
+                ]
+                if is_csm_era
+                else []
+            )
 
             # Build member mini rows
             member_minis: List[TeamMemberMini] = []
             for m_emp in member_emps:
+                m_assign = emp_assignment_map.get(m_emp.id)
+                if is_csm_era:
+                    m_desig = (m_assign.designation if m_assign and m_assign.designation else m_emp.designation)
+                    m_role_type = (
+                        m_assign.role_type
+                        if m_assign and m_assign.role_type
+                        else ("ASM" if m_desig and "ASM" in m_desig.upper() else "RM")
+                    )
+                else:
+                    m_desig = "R.M"
+                    m_role_type = "RM"
                 m_rev = emp_rev_all.get(m_emp.id, 0.0)
                 m_beds = emp_beds_all.get(m_emp.id, 0.0)
-                m_tgt = target_map.get(m_emp.id, 0.0)
+                m_bookings = emp_bookings_all.get(m_emp.id, 0)
+                m_tgt = target_map.get(m_emp.id)
                 m_ach = calculate_achievement_pct(m_rev, m_tgt)
-                m_inc, m_slab_lbl = evaluate_rm_incentive_from_slabs(m_tgt, m_rev, slabs)
+                m_inc, m_slab_lbl = evaluate_rm_incentive_from_slabs(m_tgt, m_rev, slabs, team_id=tt.team_id)
                 member_minis.append(
                     TeamMemberMini(
                         name=m_emp.name,
+                        designation=m_desig,
+                        role_type=m_role_type,
                         beds=m_beds,
+                        bookings_count=m_bookings,
                         revenue=m_rev,
                         target=m_tgt,
-                        pending_revenue=max(0.0, m_tgt - m_rev),
+                        pending_revenue=max(0.0, m_tgt - m_rev) if m_tgt is not None else None,
                         achievement_pct=m_ach,
                         incentive_slab=m_slab_lbl,
                         incentive=m_inc,
@@ -492,8 +557,11 @@ class CalculationService:
                     team_id=tt.team_id,
                     team_name=tt.team_name or f"Team {leader_emp.name.split()[0]}",
                     team_leader_name=leader_emp.name,
+                    csm_name=leader_emp.name,
+                    asm_names=asm_names,
                     team_size=len(member_emps),
                     team_beds=overall_team_beds,
+                    team_bookings=overall_team_bookings,
                     team_revenue=overall_team_rev,
                     team_target=team_base_target,
                     pending_revenue=team_pending_rev,
@@ -531,9 +599,9 @@ class CalculationService:
             return True
 
         # Relevant employees for this period:
-        # Anyone with an explicit target > 0, or assigned to a team in this period, or who generated revenue > 0
+        # Anyone with an explicit target entry, or assigned to a team in this period, or who generated revenue > 0
         relevant_emp_ids = (
-            {emp_id for emp_id, tgt in target_map.items() if tgt > 0}
+            set(target_map.keys())
             | set(emp_assignment_map.keys())
             | {emp_id for emp_id, rev in emp_rev_all.items() if rev > 0}
         ) & eligible_emp_ids
@@ -543,16 +611,18 @@ class CalculationService:
             if _emp_matches_filter(all_employees_map[emp_id])
         ]
 
-        include_zero_rev_rows = period.period_type in ("FIRST_HALF", "SECOND_HALF", "CUSTOM")
+        include_zero_rev_rows = period.period_type in ("FIRST_HALF", "SECOND_HALF", "CUSTOM") or period.month >= "2026-12"
 
         perf_rows: List[PerformanceTableItem] = []
         total_rm_incentives = 0.0
+        any_rm_incentive_configured = False
 
         for emp_id in filtered_emp_ids:
             emp = all_employees_map[emp_id]
             rev = emp_rev_all.get(emp_id, 0.0)
             beds = emp_beds_all.get(emp_id, 0.0)
-            tgt = target_map.get(emp_id, 0.0)
+            bookings_cnt = emp_bookings_all.get(emp_id, 0)
+            tgt = target_map.get(emp_id)
             is_tl = emp_id in leader_team_cfg_map
 
             assign = emp_assignment_map.get(emp_id)
@@ -560,35 +630,50 @@ class CalculationService:
                 team_name = assign.team_name
                 leader_emp = all_employees_map.get(assign.team_leader_id)
                 team_leader_name = leader_emp.name if leader_emp else None
+                if is_csm_era:
+                    eff_desig = assign.designation or emp.designation
+                    eff_role = assign.role_type or ("CSM" if is_tl else "RM")
+                else:
+                    eff_desig = "Team Leader" if is_tl else "Relationship Manager"
+                    eff_role = "TEAM_LEADER" if is_tl else "RM"
+                assigned_team_id = assign.team_id
             elif is_tl:
                 tt_cfg = leader_team_cfg_map[emp_id]
                 team_name = tt_cfg.team_name
                 team_leader_name = emp.name
+                eff_desig = (emp.designation or "CSM") if is_csm_era else "Team Leader"
+                eff_role = "CSM" if is_csm_era else "TEAM_LEADER"
+                assigned_team_id = tt_cfg.team_id
             else:
                 team_name = None
                 team_leader_name = emp.reporting_manager or None
+                eff_desig = emp.designation if is_csm_era else "Relationship Manager"
+                eff_role = "RM"
+                assigned_team_id = None
 
             if is_tl:
-                tl_inc, tl_slab_lbl, t_rev, t_tgt = leader_incentive_map.get(emp_id, (0.0, None, 0.0, 0.0))
+                tl_inc, tl_slab_lbl, t_rev, t_tgt = leader_incentive_map.get(emp_id, (None, None, 0.0, None))
                 inc_val = tl_inc
                 slab_lbl = tl_slab_lbl
             else:
-                inc_val, slab_lbl = evaluate_rm_incentive_from_slabs(tgt, rev, slabs)
-                total_rm_incentives += inc_val
+                inc_val, slab_lbl = evaluate_rm_incentive_from_slabs(tgt, rev, slabs, team_id=assigned_team_id)
+                if inc_val is not None:
+                    any_rm_incentive_configured = True
+                    total_rm_incentives += inc_val
 
             # For historical FULL_MONTH periods (2026-09, 2026-10), preserve the exact performance_table filter (rev > 0)
-            # For configured sub-month periods (First Half, Second Half), include all configured active employees
+            # For configured sub-month periods and Dec+ periods, include all configured active employees
             if not include_zero_rev_rows and rev <= 0:
                 continue
 
             ach_pct = calculate_achievement_pct(rev, tgt)
-            rem_tgt = max(0.0, tgt - rev)
+            rem_tgt = max(0.0, tgt - rev) if tgt is not None else None
             status_str = calculate_status(ach_pct)
 
             next_slab = None
             if is_tl:
-                _, _, t_rev, t_tgt = leader_incentive_map.get(emp_id, (0.0, None, 0.0, 0.0))
-                if t_tgt > 0 and t_rev < t_tgt:
+                _, _, t_rev, t_tgt = leader_incentive_map.get(emp_id, (None, None, 0.0, None))
+                if t_tgt is not None and t_tgt > 0 and t_rev < t_tgt:
                     next_slab = t_tgt
                 elif period.month == "2026-09":
                     if t_rev < 600000.0:
@@ -599,7 +684,10 @@ class CalculationService:
             perf_rows.append(
                 PerformanceTableItem(
                     rm_name=emp.name,
+                    designation=eff_desig,
+                    role_type=eff_role,
                     beds_sold=beds,
+                    bookings_count=bookings_cnt,
                     revenue=rev,
                     monthly_target=tgt,
                     achievement_pct=ach_pct,
@@ -649,7 +737,7 @@ class CalculationService:
                         )
                     )
 
-        perf_rows.sort(key=lambda x: (x.revenue, x.monthly_target, x.rm_name), reverse=True)
+        perf_rows.sort(key=lambda x: (x.revenue, x.monthly_target if x.monthly_target is not None else -1.0, x.rm_name), reverse=True)
 
         # Top RM provisional badge for October 2026
         if period.month == "2026-10":
@@ -670,19 +758,29 @@ class CalculationService:
 
         total_rev = sum(emp_rev_all.get(emp_id, 0.0) for emp_id in filtered_emp_ids)
         total_beds = sum(emp_beds_all.get(emp_id, 0.0) for emp_id in filtered_emp_ids)
-        overall_tgt = sum(target_map.get(emp_id, 0.0) for emp_id in filtered_emp_ids)
+        total_bookings = sum(emp_bookings_all.get(emp_id, 0) for emp_id in filtered_emp_ids)
+        configured_tgts = [target_map[emp_id] for emp_id in filtered_emp_ids if target_map.get(emp_id) is not None]
+        overall_tgt: Optional[float] = sum(configured_tgts) if configured_tgts else None
         overall_ach = calculate_achievement_pct(total_rev, overall_tgt)
-        total_tl_incentives = sum((t.incentive or 0.0) for t in team_trackers)
+        configured_tl_incs = [t.incentive for t in team_trackers if t.incentive is not None]
+        total_tl_incentives: Optional[float] = sum(configured_tl_incs) if configured_tl_incs else (0.0 if any_rm_incentive_configured else None)
+        rm_inc_out: Optional[float] = total_rm_incentives if (any_rm_incentive_configured or configured_tl_incs) else None
+        tot_inc_out: Optional[float] = (
+            (rm_inc_out or 0.0) + (total_tl_incentives or 0.0)
+            if (rm_inc_out is not None or total_tl_incentives is not None)
+            else None
+        )
 
         kpis = KPIResponse(
             total_revenue=total_rev,
             beds_sold=total_beds,
+            total_bookings=total_bookings,
             overall_target=overall_tgt,
             achievement_pct=overall_ach,
             active_rms=len(filtered_emp_ids),
-            total_rm_incentives=total_rm_incentives,
+            total_rm_incentives=rm_inc_out,
             total_tl_incentives=total_tl_incentives,
-            total_incentives=total_rm_incentives + total_tl_incentives,
+            total_incentives=tot_inc_out,
         )
 
         return PeriodBreakdownItem(
@@ -708,11 +806,16 @@ class CalculationService:
             b = breakdowns[0]
             return b.kpis, b.performance_table, b.team_leader_tracker
 
+        def _sum_opt(vals):
+            non_null = [v for v in vals if v is not None]
+            return sum(non_null) if non_null else None
+
         total_rev = sum(b.kpis.total_revenue for b in breakdowns)
         total_beds = sum(b.kpis.beds_sold for b in breakdowns)
-        overall_target = sum(b.kpis.overall_target for b in breakdowns)
-        total_rm_inc = sum(b.kpis.total_rm_incentives for b in breakdowns)
-        total_tl_inc = sum(b.kpis.total_tl_incentives for b in breakdowns)
+        total_bookings = sum(getattr(b.kpis, "total_bookings", 0) or 0 for b in breakdowns)
+        overall_target = _sum_opt([b.kpis.overall_target for b in breakdowns])
+        total_rm_inc = _sum_opt([b.kpis.total_rm_incentives for b in breakdowns])
+        total_tl_inc = _sum_opt([b.kpis.total_tl_incentives for b in breakdowns])
 
         # Combine employee rows across periods
         emp_combined: Dict[str, dict] = {}
@@ -722,7 +825,10 @@ class CalculationService:
                 if not entry:
                     emp_combined[row.rm_name] = {
                         "rm_name": row.rm_name,
+                        "designation": row.designation,
+                        "role_type": row.role_type,
                         "beds_sold": row.beds_sold,
+                        "bookings_count": row.bookings_count,
                         "revenue": row.revenue,
                         "monthly_target": row.monthly_target,
                         "incentive": row.incentive,
@@ -733,12 +839,19 @@ class CalculationService:
                     }
                 else:
                     entry["beds_sold"] += row.beds_sold
+                    entry["bookings_count"] += row.bookings_count
                     entry["revenue"] += row.revenue
-                    entry["monthly_target"] += row.monthly_target
-                    entry["incentive"] += row.incentive
+                    if row.monthly_target is not None:
+                        entry["monthly_target"] = (entry["monthly_target"] or 0.0) + row.monthly_target
+                    if row.incentive is not None:
+                        entry["incentive"] = (entry["incentive"] or 0.0) + row.incentive
                     if row.incentive_slab:
                         entry["slabs"].append(f"{b.period_name}: {row.incentive_slab}")
                     entry["is_team_leader"] = entry["is_team_leader"] or row.is_team_leader
+                    if row.designation:
+                        entry["designation"] = row.designation
+                    if row.role_type:
+                        entry["role_type"] = row.role_type
                     # Prefer latest period's team assignment for current team display
                     if row.team_name:
                         entry["team_name"] = row.team_name
@@ -748,11 +861,14 @@ class CalculationService:
         combined_rows: List[PerformanceTableItem] = []
         for rm_name, d in emp_combined.items():
             ach_pct = calculate_achievement_pct(d["revenue"], d["monthly_target"])
-            rem = max(0.0, d["monthly_target"] - d["revenue"])
+            rem = max(0.0, d["monthly_target"] - d["revenue"]) if d["monthly_target"] is not None else None
             combined_rows.append(
                 PerformanceTableItem(
                     rm_name=rm_name,
+                    designation=d["designation"],
+                    role_type=d["role_type"],
                     beds_sold=d["beds_sold"],
+                    bookings_count=d["bookings_count"],
                     revenue=d["revenue"],
                     monthly_target=d["monthly_target"],
                     achievement_pct=ach_pct,
@@ -766,7 +882,7 @@ class CalculationService:
                     team_leader_name=d["team_leader_name"],
                 )
             )
-        combined_rows.sort(key=lambda x: (x.revenue, x.monthly_target, x.rm_name), reverse=True)
+        combined_rows.sort(key=lambda x: (x.revenue, x.monthly_target if x.monthly_target is not None else -1.0, x.rm_name), reverse=True)
 
         # Combine Team Leader Trackers by team_id across periods
         team_combined: Dict[int, dict] = {}
@@ -782,18 +898,23 @@ class CalculationService:
                         "team_beds": t.team_beds,
                         "team_revenue": t.team_revenue,
                         "team_target": t.team_target,
-                        "incentive": t.incentive or 0.0,
-                        "potential_incentive": t.potential_incentive or 0.0,
+                        "incentive": t.incentive,
+                        "potential_incentive": t.potential_incentive,
                         "team_leader_revenue": t.team_leader_revenue,
                         "team_member_revenue": t.team_member_revenue,
                         "team_leader_beds": t.team_leader_beds,
                         "team_member_beds": t.team_member_beds,
                         "leader_in_members": t.leader_in_members,
+                        "csm_name": t.csm_name,
+                        "asm_names": list(t.asm_names),
                         "slabs": list(t.slabs),
                         "members_map": {
                             m.name: {
                                 "name": m.name,
+                                "designation": m.designation,
+                                "role_type": m.role_type,
                                 "beds": m.beds,
+                                "bookings_count": m.bookings_count,
                                 "revenue": m.revenue,
                                 "target": m.target,
                                 "incentive": m.incentive,
@@ -805,12 +926,17 @@ class CalculationService:
                 else:
                     existing["team_name"] = t.team_name
                     existing["team_leader_name"] = t.team_leader_name
+                    existing["csm_name"] = t.csm_name
+                    existing["asm_names"] = list(t.asm_names)
                     existing["team_size"] = t.team_size
                     existing["team_beds"] += t.team_beds
                     existing["team_revenue"] += t.team_revenue
-                    existing["team_target"] += t.team_target
-                    existing["incentive"] += t.incentive or 0.0
-                    existing["potential_incentive"] += t.potential_incentive or 0.0
+                    if t.team_target is not None:
+                        existing["team_target"] = (existing["team_target"] or 0.0) + t.team_target
+                    if t.incentive is not None:
+                        existing["incentive"] = (existing["incentive"] or 0.0) + t.incentive
+                    if t.potential_incentive is not None:
+                        existing["potential_incentive"] = (existing["potential_incentive"] or 0.0) + t.potential_incentive
                     existing["team_leader_revenue"] += t.team_leader_revenue
                     existing["team_member_revenue"] += t.team_member_revenue
                     existing["team_leader_beds"] += t.team_leader_beds
@@ -820,7 +946,10 @@ class CalculationService:
                         if m.name not in existing["members_map"]:
                             existing["members_map"][m.name] = {
                                 "name": m.name,
+                                "designation": m.designation,
+                                "role_type": m.role_type,
                                 "beds": m.beds,
+                                "bookings_count": m.bookings_count,
                                 "revenue": m.revenue,
                                 "target": m.target,
                                 "incentive": m.incentive,
@@ -829,27 +958,37 @@ class CalculationService:
                         else:
                             mm = existing["members_map"][m.name]
                             mm["beds"] += m.beds
+                            mm["bookings_count"] += m.bookings_count
                             mm["revenue"] += m.revenue
-                            mm["target"] += m.target
-                            mm["incentive"] += m.incentive
+                            if m.target is not None:
+                                mm["target"] = (mm["target"] or 0.0) + m.target
+                            if m.incentive is not None:
+                                mm["incentive"] = (mm["incentive"] or 0.0) + m.incentive
+                            if m.designation:
+                                mm["designation"] = m.designation
+                            if m.role_type:
+                                mm["role_type"] = m.role_type
                             if m.incentive_slab:
                                 mm["incentive_slab"] = m.incentive_slab
 
         combined_trackers: List[TeamLeaderIncentiveTrackerItem] = []
         for t_id, td in team_combined.items():
             ach_pct = calculate_achievement_pct(td["team_revenue"], td["team_target"])
-            pending = max(0.0, td["team_target"] - td["team_revenue"])
-            elig_status = "Eligible" if td["incentive"] > 0 else "Not Eligible"
+            pending = max(0.0, td["team_target"] - td["team_revenue"]) if td["team_target"] is not None else None
+            elig_status = "Not Configured" if td["team_target"] is None else ("Eligible" if (td["incentive"] or 0.0) > 0 else "Not Eligible")
             member_list: List[TeamMemberMini] = []
             for m_name, md in td["members_map"].items():
                 m_ach = calculate_achievement_pct(md["revenue"], md["target"])
                 member_list.append(
                     TeamMemberMini(
                         name=m_name,
+                        designation=md["designation"],
+                        role_type=md["role_type"],
                         beds=md["beds"],
+                        bookings_count=md["bookings_count"],
                         revenue=md["revenue"],
                         target=md["target"],
-                        pending_revenue=max(0.0, md["target"] - md["revenue"]),
+                        pending_revenue=max(0.0, md["target"] - md["revenue"]) if md["target"] is not None else None,
                         achievement_pct=m_ach,
                         incentive_slab=md["incentive_slab"],
                         incentive=md["incentive"],
@@ -861,6 +1000,8 @@ class CalculationService:
                     team_id=t_id,
                     team_name=td["team_name"],
                     team_leader_name=td["team_leader_name"],
+                    csm_name=td["csm_name"],
+                    asm_names=td["asm_names"],
                     team_size=len(member_list),
                     team_beds=td["team_beds"],
                     team_revenue=td["team_revenue"],
@@ -869,14 +1010,14 @@ class CalculationService:
                     achievement_pct=ach_pct,
                     eligibility_status=elig_status,
                     slabs=td["slabs"],
-                    current_slab=td["team_target"] if td["incentive"] > 0 else None,
-                    next_slab_target=None if td["incentive"] > 0 else td["team_target"],
-                    revenue_remaining=0.0 if td["incentive"] > 0 else pending,
+                    current_slab=td["team_target"] if (td["incentive"] or 0.0) > 0 else None,
+                    next_slab_target=None if (td["incentive"] or 0.0) > 0 else td["team_target"],
+                    revenue_remaining=0.0 if (td["incentive"] or 0.0) > 0 else pending,
                     potential_incentive=td["potential_incentive"],
                     incentive=td["incentive"],
                     team_members=member_list,
                     beds_sold=td["team_beds"],
-                    progress_percentage=min(100.0, ach_pct),
+                    progress_percentage=min(100.0, ach_pct or 0.0),
                     team_leader_revenue=td["team_leader_revenue"],
                     team_member_revenue=td["team_member_revenue"],
                     team_leader_beds=td["team_leader_beds"],
@@ -887,15 +1028,21 @@ class CalculationService:
             )
         combined_trackers.sort(key=lambda x: x.team_revenue, reverse=True)
 
+        total_inc_combined = (
+            (total_rm_inc or 0.0) + (total_tl_inc or 0.0)
+            if (total_rm_inc is not None or total_tl_inc is not None)
+            else None
+        )
         combined_kpis = KPIResponse(
             total_revenue=total_rev,
             beds_sold=total_beds,
+            total_bookings=total_bookings,
             overall_target=overall_target,
             achievement_pct=calculate_achievement_pct(total_rev, overall_target),
             active_rms=len(emp_combined),
             total_rm_incentives=total_rm_inc,
             total_tl_incentives=total_tl_inc,
-            total_incentives=total_rm_inc + total_tl_inc,
+            total_incentives=total_inc_combined,
         )
 
         return combined_kpis, combined_rows, combined_trackers

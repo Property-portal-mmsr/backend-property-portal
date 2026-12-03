@@ -178,8 +178,8 @@ def startup_seed_db():
     try:
         PropertyRepository.seed_default_properties(db)
         EmployeeRepository.seed_default_employees(db)
-        from app.services.migration_seed_service import ensure_period_system_migrated_and_seeded
-        ensure_period_system_migrated_and_seeded(db)
+        from app.services.migration_seed_service import ensure_period_schema_synced
+        ensure_period_schema_synced()
     finally:
         db.close()
 

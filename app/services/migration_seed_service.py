@@ -92,13 +92,41 @@ def _log_config_audit(
     db.add(audit)
 
 
-def ensure_period_system_migrated_and_seeded(db: Session) -> dict:
+def ensure_period_schema_synced() -> None:
     """
-    Idempotently creates tables, syncs columns, applies effective-dated employee status
-    changes, and seeds period configurations in MySQL.
+    Schema-only synchronization for period-based tables and nullable target/incentive columns.
+    Does not seed or overwrite any business configuration data.
     """
     sync_table_schema(engine, Base)
     Base.metadata.create_all(bind=engine)
+
+    try:
+        from sqlalchemy import text as _sql_text
+        if engine.dialect.name == "mysql":
+            with engine.begin() as _conn:
+                for stmt in (
+                    "ALTER TABLE period_target_configurations MODIFY assigned_target_amount FLOAT NULL",
+                    "ALTER TABLE period_team_target_configurations MODIFY aggregate_target FLOAT NULL",
+                    "ALTER TABLE period_team_target_configurations MODIFY team_leader_incentive FLOAT NULL",
+                    "ALTER TABLE period_team_target_configurations MODIFY eligibility_percentage FLOAT NULL",
+                    "ALTER TABLE performance_calculation_records MODIFY assigned_target FLOAT NULL",
+                    "ALTER TABLE performance_calculation_records MODIFY achievement_percentage FLOAT NULL",
+                    "ALTER TABLE performance_calculation_records MODIFY calculated_incentive FLOAT NULL",
+                ):
+                    try:
+                        _conn.execute(_sql_text(stmt))
+                    except Exception:
+                        pass
+    except Exception:
+        pass
+
+
+def ensure_period_system_migrated_and_seeded(db: Session) -> dict:
+    """
+    Idempotently creates tables, syncs columns, applies effective-dated employee status
+    changes, and seeds historical period configurations in MySQL.
+    """
+    ensure_period_schema_synced()
 
     summary = {
         "deactivated_employees": [],
@@ -534,19 +562,20 @@ def ensure_period_system_migrated_and_seeded(db: Session) -> dict:
         db.query(PeriodTeamTargetConfiguration).filter(PeriodTeamTargetConfiguration.period_id == period.id).delete()
         db.query(PerformanceCalculationRecord).filter(PerformanceCalculationRecord.period_id == period.id).delete()
 
-        # Insert individual targets
-        target_lookup: Dict[int, float] = {}
+        # Insert individual targets (supports None for unconfigured targets)
+        target_lookup: Dict[int, Optional[float]] = {}
         for emp_name, tgt_amount in individual_targets:
             emp = _find_emp_by_name(all_employees, emp_name)
             if not emp:
                 logger.warning(f"Employee '{emp_name}' not found while seeding {period_code}")
                 continue
-            target_lookup[emp.id] = float(tgt_amount)
+            tgt_val = float(tgt_amount) if tgt_amount is not None else None
+            target_lookup[emp.id] = tgt_val
             db.add(
                 PeriodTargetConfiguration(
                     period_id=period.id,
                     employee_id=emp.id,
-                    assigned_target_amount=float(tgt_amount),
+                    assigned_target_amount=tgt_val,
                     target_type="INDIVIDUAL_RM",
                     approval_status="APPROVED",
                 )
@@ -560,6 +589,7 @@ def ensure_period_system_migrated_and_seeded(db: Session) -> dict:
             if not t_obj or not leader_obj:
                 continue
 
+            member_roles: Dict[str, str] = t_spec.get("member_roles", {})
             member_emps: List[Employee] = []
             for m_name in t_spec["members"]:
                 m_emp = _find_emp_by_name(all_employees, m_name)
@@ -567,6 +597,8 @@ def ensure_period_system_migrated_and_seeded(db: Session) -> dict:
                     member_emps.append(m_emp)
 
             for m_emp in member_emps:
+                r_type = member_roles.get(m_emp.name, "ASM" if (m_emp.designation or "").upper() == "ASM" and month_str >= "2026-12" else "RM")
+                desig_val = "ASM" if r_type == "ASM" else (m_emp.designation or "R.M")
                 db.add(
                     PeriodTeamAssignment(
                         period_id=period.id,
@@ -574,23 +606,27 @@ def ensure_period_system_migrated_and_seeded(db: Session) -> dict:
                         team_id=t_obj.id,
                         team_leader_id=leader_obj.id,
                         team_name=display_team_name,
+                        designation=desig_val,
+                        role_type=r_type,
                         effective_start_date=start_dt,
                         effective_end_date=end_dt,
                     )
                 )
 
             agg_target = t_spec.get("aggregate_target")
-            if agg_target is None:
-                agg_target = sum(target_lookup.get(m.id, 0.0) for m in member_emps)
+            if agg_target is None and "aggregate_target" not in t_spec:
+                configured_vals = [target_lookup[m.id] for m in member_emps if target_lookup.get(m.id) is not None]
+                agg_target = sum(configured_vals) if configured_vals else None
 
+            tl_inc = t_spec.get("tl_incentive")
             db.add(
                 PeriodTeamTargetConfiguration(
                     period_id=period.id,
                     team_id=t_obj.id,
                     team_leader_id=leader_obj.id,
                     team_name=display_team_name,
-                    aggregate_target=float(agg_target),
-                    team_leader_incentive=float(t_spec.get("tl_incentive", 20000.0)),
+                    aggregate_target=(float(agg_target) if agg_target is not None else None),
+                    team_leader_incentive=(float(tl_inc) if tl_inc is not None else None),
                     eligibility_percentage=float(t_spec.get("eligibility_pct", 100.0)),
                 )
             )

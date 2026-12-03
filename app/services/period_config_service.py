@@ -61,8 +61,9 @@ class PeriodConfigService:
                 .filter(PeriodTeamTargetConfiguration.period_id == p.id)
                 .all()
             )
-            active_emp_count = sum(1 for t in targets if t.assigned_target_amount > 0)
-            total_tgt = sum(t.assigned_target_amount for t in targets)
+            active_emp_count = sum(1 for t in targets if t.assigned_target_amount is not None and t.assigned_target_amount > 0)
+            configured_tgts = [t.assigned_target_amount for t in targets if t.assigned_target_amount is not None]
+            total_tgt = sum(configured_tgts) if configured_tgts else None
             result.append(
                 PeriodSummaryBrief(
                     id=p.id,
@@ -140,6 +141,8 @@ class PeriodConfigService:
                     team_name=a.team_name or (team.name if team else f"Team #{a.team_id}"),
                     team_leader_id=a.team_leader_id,
                     team_leader_name=leader.name if leader else f"Leader #{a.team_leader_id}",
+                    designation=getattr(a, "designation", None) or (emp.designation if emp else None),
+                    role_type=getattr(a, "role_type", None) or "RM",
                     effective_start_date=a.effective_start_date,
                     effective_end_date=a.effective_end_date,
                 )
@@ -194,7 +197,8 @@ class PeriodConfigService:
             leader = all_emps.get(tt.team_leader_id)
             team = all_teams.get(tt.team_id)
             members_in_team = [a for a in assignments if a.team_id == tt.team_id]
-            computed_sum = sum(emp_target_map.get(a.employee_id, 0.0) for a in members_in_team)
+            configured_member_tgts = [emp_target_map[a.employee_id] for a in members_in_team if emp_target_map.get(a.employee_id) is not None]
+            computed_sum = sum(configured_member_tgts) if configured_member_tgts else None
             team_target_responses.append(
                 TeamTargetConfigResponse(
                     id=tt.id,
@@ -211,9 +215,11 @@ class PeriodConfigService:
                 )
             )
 
-        total_ind_target = sum(t.assigned_target_amount for t in targets)
-        total_team_target = sum(tt.aggregate_target for tt in team_targets)
-        active_assigned_count = len([t for t in targets if t.assigned_target_amount > 0])
+        configured_ind = [t.assigned_target_amount for t in targets if t.assigned_target_amount is not None]
+        configured_team = [tt.aggregate_target for tt in team_targets if tt.aggregate_target is not None]
+        total_ind_target = sum(configured_ind) if configured_ind else None
+        total_team_target = sum(configured_team) if configured_team else None
+        active_assigned_count = len([t for t in targets if t.assigned_target_amount is not None and t.assigned_target_amount > 0])
 
         return PeriodConfigurationDetailResponse(
             id=period.id,
@@ -236,7 +242,12 @@ class PeriodConfigService:
             team_target_configs=team_target_responses,
             total_individual_target=total_ind_target,
             total_team_aggregate_target=total_team_target,
-            targets_valid=abs(total_ind_target - total_team_target) < 1.0 or len(team_targets) == 0,
+            targets_valid=(
+                len(team_targets) == 0
+                or total_ind_target is None
+                or total_team_target is None
+                or abs(total_ind_target - total_team_target) < 1.0
+            ),
             active_assigned_employees_count=active_assigned_count,
         )
 
@@ -407,6 +418,8 @@ class PeriodConfigService:
                         team_id=item.team_id,
                         team_leader_id=item.team_leader_id,
                         team_name=item.team_name or (team_obj.name if team_obj else f"Team #{item.team_id}"),
+                        designation=item.designation,
+                        role_type=item.role_type or "RM",
                         effective_start_date=item.effective_start_date or period.start_date,
                         effective_end_date=item.effective_end_date or period.end_date,
                     )
@@ -415,7 +428,7 @@ class PeriodConfigService:
         # Validate & update target allocations
         if req.target_allocations is not None:
             for item in req.target_allocations:
-                if item.assigned_target_amount > 0:
+                if item.assigned_target_amount is not None and item.assigned_target_amount > 0:
                     emp = all_emps.get(item.employee_id)
                     EligibilityService.assert_employee_eligible_for_assignment(
                         db, emp, period.start_date, period.end_date, hist_map
@@ -423,12 +436,12 @@ class PeriodConfigService:
 
             db.query(PeriodTargetConfiguration).filter(PeriodTargetConfiguration.period_id == period.id).delete()
             for item in req.target_allocations:
-                if item.assigned_target_amount >= 0:
+                if item.assigned_target_amount is None or item.assigned_target_amount >= 0:
                     db.add(
                         PeriodTargetConfiguration(
                             period_id=period.id,
                             employee_id=item.employee_id,
-                            assigned_target_amount=float(item.assigned_target_amount),
+                            assigned_target_amount=(float(item.assigned_target_amount) if item.assigned_target_amount is not None else None),
                             target_type=item.target_type or "INDIVIDUAL_RM",
                             approval_status=period.approval_status,
                         )
@@ -475,7 +488,8 @@ class PeriodConfigService:
                 )
                 team_obj = all_teams.get(item.team_id)
                 team_members = [a for a in current_assignments if a.team_id == item.team_id]
-                computed_agg = sum(current_targets.get(a.employee_id, 0.0) for a in team_members)
+                configured_vals = [current_targets[a.employee_id] for a in team_members if current_targets.get(a.employee_id) is not None]
+                computed_agg = sum(configured_vals) if configured_vals else None
                 agg_val = item.aggregate_target if (item.aggregate_target is not None and item.aggregate_target > 0) else computed_agg
                 db.add(
                     PeriodTeamTargetConfiguration(
@@ -483,9 +497,9 @@ class PeriodConfigService:
                         team_id=item.team_id,
                         team_leader_id=item.team_leader_id,
                         team_name=item.team_name or (team_obj.name if team_obj else f"Team #{item.team_id}"),
-                        aggregate_target=float(agg_val),
-                        team_leader_incentive=float(item.team_leader_incentive),
-                        eligibility_percentage=float(item.eligibility_percentage),
+                        aggregate_target=(float(agg_val) if agg_val is not None else None),
+                        team_leader_incentive=(float(item.team_leader_incentive) if item.team_leader_incentive is not None else None),
+                        eligibility_percentage=(float(item.eligibility_percentage) if item.eligibility_percentage is not None else 100.0),
                     )
                 )
         elif req.target_allocations is not None or req.team_assignments is not None:
@@ -497,7 +511,8 @@ class PeriodConfigService:
             )
             for tt in existing_tts:
                 team_members = [a for a in current_assignments if a.team_id == tt.team_id]
-                tt.aggregate_target = sum(current_targets.get(a.employee_id, 0.0) for a in team_members)
+                configured_vals = [current_targets[a.employee_id] for a in team_members if current_targets.get(a.employee_id) is not None]
+                tt.aggregate_target = sum(configured_vals) if configured_vals else None
 
         db.add(
             ConfigurationAuditHistory(
