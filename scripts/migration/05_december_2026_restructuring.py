@@ -28,8 +28,6 @@ from app.models.period_config import (
     PeriodTargetConfiguration,
     PeriodIncentiveConfiguration,
     PeriodTeamTargetConfiguration,
-    PeriodEmployeeExclusion,
-    ConfigurationAuditHistory,
 )
 from app.services.eligibility_service import EligibilityService
 from app.services.migration_seed_service import ensure_period_schema_synced, _find_emp_by_name
@@ -205,7 +203,7 @@ def migrate_december_2026():
                     team_arun,
                     arun_emp,
                     "Team Arun",
-                    240000.0,
+                    290000.0,
                     16000.0,
                     [
                         ("Mounika Rudraraju", 50000.0, 10000.0, "RM"),
@@ -213,6 +211,7 @@ def migrate_december_2026():
                         ("Dheeraj Yadav", 50000.0, 10000.0, "RM"),
                         ("Satrawada Bhaskar Theja", 15000.0, 3000.0, "RM"),
                         ("Shaik Mahaboob Basha", 15000.0, 3000.0, "RM"),
+                        ("kaveri Gogoi", 50000.0, 10000.0, "RM"),
                         ("Chethan P", 60000.0, 14000.0, "ASM"),
                     ],
                 ),
@@ -316,32 +315,6 @@ def migrate_december_2026():
                 created_by="Migration 05",
             )
             db.add(h2_period)
-            db.flush()
-
-        # Exclude kaveri Gogoi from December 2026 H1 & H2 without deleting or deactivating her employee record
-        kaveri_emp = _find_emp_by_name(all_employees, "kaveri Gogoi")
-        if kaveri_emp:
-            for dec_p in (
-                db.query(PeriodConfiguration)
-                .filter(PeriodConfiguration.period_code.in_(["2026-12-H1", "2026-12-H2"]))
-                .all()
-            ):
-                exists_excl = (
-                    db.query(PeriodEmployeeExclusion)
-                    .filter(
-                        PeriodEmployeeExclusion.period_id == dec_p.id,
-                        PeriodEmployeeExclusion.employee_id == kaveri_emp.id,
-                    )
-                    .first()
-                )
-                if not exists_excl:
-                    db.add(
-                        PeriodEmployeeExclusion(
-                            period_id=dec_p.id,
-                            employee_id=kaveri_emp.id,
-                            reason="Excluded from December 2026 without deleting employee record",
-                        )
-                    )
 
         db.commit()
         print("Migration 05 completed: December 2026 H1 & H2 configurations inserted in MySQL.")
