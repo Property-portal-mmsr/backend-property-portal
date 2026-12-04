@@ -167,6 +167,7 @@ class PeriodConfigService:
                     team_name=assign.team_name if assign else None,
                     team_leader_name=leader.name if leader else None,
                     assigned_target_amount=t.assigned_target_amount,
+                    configured_incentive_amount=getattr(t, "configured_incentive_amount", None),
                     target_type=t.target_type,
                     approval_status=t.approval_status,
                 )
@@ -442,6 +443,7 @@ class PeriodConfigService:
                             period_id=period.id,
                             employee_id=item.employee_id,
                             assigned_target_amount=(float(item.assigned_target_amount) if item.assigned_target_amount is not None else None),
+                            configured_incentive_amount=(float(item.configured_incentive_amount) if item.configured_incentive_amount is not None else None),
                             target_type=item.target_type or "INDIVIDUAL_RM",
                             approval_status=period.approval_status,
                         )

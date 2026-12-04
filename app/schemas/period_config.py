@@ -60,6 +60,7 @@ class TeamAssignmentResponse(BaseModel):
 class TargetAllocationInput(BaseModel):
     employee_id: int
     assigned_target_amount: Optional[float] = None
+    configured_incentive_amount: Optional[float] = None
     target_type: str = "INDIVIDUAL_RM"
     approval_status: str = "APPROVED"
 
@@ -73,6 +74,7 @@ class TargetAllocationResponse(BaseModel):
     team_name: Optional[str] = None
     team_leader_name: Optional[str] = None
     assigned_target_amount: Optional[float] = None
+    configured_incentive_amount: Optional[float] = None
     target_type: str
     approval_status: str
 
